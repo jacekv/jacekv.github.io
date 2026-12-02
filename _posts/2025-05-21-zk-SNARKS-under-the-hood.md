@@ -52,6 +52,16 @@ myself, I want to share what I've learned about how these
     2. [Proving](#proving)
     3. [Verification](#verification)
     4. [Conclusions](#conclusions)
+4. [General Purpose Zero-Knowledge Proofs](#general-purpose-zero-knowledge-proofs)
+    1. [Computation](#computation)
+    2. [Single Operation](#single-operation)
+        1. [Arithmetic Properties of Polynomials](#arithmetic-properties-of-polynomials)
+        2. [Enforcing an Operation](#enforcing-an-operation)
+    3. [Proof of Operation](#proof-of-operation)
+    4. [Multiple Operations](#multiple-operations)
+    5. [Variable Polynomials](#variable-polynomials)
+        1. [Single-Variable Operand Polynomial](#single-variable-operand-polynomial)
+        2. [Multi-Variable Operand Polynomial](#multi-variable-operand-polynomial)
 
 
 ## What is a zk-SNARK?<a name="what-is-a-zk-snark"></a>
@@ -1788,7 +1798,820 @@ If both checks pass, the verifier is convinced that the prover knows a polynomia
 
 ### Conclusions
 
-We have arrived at a zero-knowledge succinct non-interactive argument of knowledge for the polynomial problem. While this is a niche use-case on its own — a prover can always construct a valid $p(x)$ by multiplying $t(x)$ by any bounded polynomial — the construction is the crucial building block for the general-purpose zk-SNARKs described in the next chapter, where the polynomial encodes an arbitrary computation.
+We have arrived at a zero-knowledge succinct non-interactive argument of knowledge for the polynomial problem. While this is a niche use-case on its own - a prover can always construct a valid $p(x)$ by multiplying $t(x)$ by any bounded polynomial - the construction is the crucial building block for the general-purpose zk-SNARKs described in the next chapter, where the polynomial encodes an arbitrary computation.
 
 
+## General Purpose Zero-Knowledge Proofs<a name="general-purpose-zero-knowledge-proofs"></a>
 
+So far, we have built the core machinery behind zk-SNARKs using a relatively simple polynomial example. We introduced hidden evaluation points, homomorphic encodings, the Knowledge of Exponent Assumption, pairings, blinding, and the Trusted Setup. With these ingredients in place, we can now move from proving polynomial relationships to proving statements about general computations.
+
+In other words, we are ready to answer the next big question:
+
+How can we turn an arbitrary program into something that can be proven with the polynomial machinery we have developed?
+
+### Computation<a name="computation">
+
+Let us start with a simple program:
+
+```
+function calc(w, a, b):
+    if w then
+        return a * b
+    else
+       return a + b
+    end if
+end function
+```
+
+At first glance, this seems unrelated to polynomials, but we can actually convert it into a polynomial form. The program can be expressed as follows:
+
+$$
+f(w, a, b) = w(a * b) + (1 - w)(a + b)
+$$
+under the assumption that $w$ is either $0$ or $1$.
+
+Let's verify it:
+
+$$
+\begin{align*}
+calc(1, 4, 2) & \stackrel{?}{=} f(1, 4, 2) \\
+8 & = 8
+\end{align*}
+$$
+
+and now with $w=0$:
+
+$$
+\begin{align*}
+calc(0, 4, 2) & \stackrel{?}{=} f(0, 4, 2) \\
+6 & = 6
+\end{align*}
+$$
+
+The interesting part is, that we can express any kind of finite program (no program with endless number of instructions) in such a way.
+
+But expressing a program as a polynomial formula is only half the story.
+Our SNARK protocol from the previous section knows how to prove one thing:
+that a prover knows a **univariate** polynomial $p(x)$ - a polynomial in a
+single variable $x$ - that is divisible by a target polynomial $t(x)$.
+
+The formula $f(w, a, b) = w(a \cdot b) + (1 - w)(a + b)$ has **3** variables.
+We cannot feed it directly into that machinery.
+
+The problem is therefore not that computations cannot be written algebraically — they can. The problem is that our proof system does not work directly with arbitrary multi-variable formulas.
+
+Instead of proving the whole program at once, we will break the computation into very small pieces. Each piece will represent one elementary operation, such as:
+
+$$
+a \cdot b = c
+$$
+
+This is the basic shape that zk-SNARKs are built around: a multiplication of two linear expressions equals a third expressions.
+
+Once we know how to represent and verify a single operation, we can extend the idea to many operations. A full program is then represented as a sequence of such constraints. Later, these constraints will be converted into polynomials, and the verifier will only need to check that one polynomial is divisible by a target polynomial — exactly the kind of statement our previous protocol already knows how to prove.
+
+So the next step is to zoom in and understand the smallest possible building block: a single operation.
+
+### Single Operation<a name="single-operation"></a>
+
+Any computation at its core consists of elemental operations of the form:
+
+```
+left operand   operator   right operand  =  output
+```
+Two operands (e.g. values) are being operated upon by an operator (e.g. $+$, $-$, $*$, $/$). For example for operands $2$ and $3$ and operator $*$ this will resolve to $2 * 3 = 6$.
+
+Since any complex computation (or a program) is just a series of operations, we need to find out how such a single operation can be represented by a polynomial. Let's go.
+
+#### Arithmetic Properties of Polynomials<a name="arithmetic-properties-of-polynomials"></a>
+
+Before we represent an operation as a polynomial, let us recall a simple but crucial property of polynomial arithmetic:
+
+> If you multiply (or add) two polynomials, evaluating the resulting polynomial at any point $x = r$ gives the exact same result as evaluating each polynomial at $r$ first and then multiplying (or adding) their values.
+
+Mathematically, if:
+
+$$
+h(x) = f(x) \cdot g(x)
+$$
+
+then for any evaluation point $r$:
+
+$$
+h(r) = f(r) \cdot g(r)
+$$
+
+Let us see a quick example. Consider two polynomials:
+
+$$
+f(x) = 2x^2 - 9x + 10
+$$
+
+$$
+g(x) = -4x^2 + 15x - 9
+$$
+
+Let us evaluate both at $x = 1$:
+
+$$
+f(1) = 2(1)^2 - 9(1) + 10 = 3
+$$
+
+$$
+g(1) = -4(1)^2 + 15(1) - 9 = 2
+$$
+
+Now, if we multiply the two polynomials algebraically:
+
+$$
+\begin{aligned}
+h(x) &= f(x) \cdot g(x) \\
+     &= (2x^2 - 9x + 10)(-4x^2 + 15x - 9) \\
+     &= -8x^4 + 66x^3 - 193x^2 + 231x - 90
+\end{aligned}
+$$
+
+Evaluating the product polynomial $h(x)$ at $x = 1$:
+
+$$
+h(1) = -8(1)^4 + 66(1)^3 - 193(1)^2 + 231(1) - 90 = 6
+$$
+
+Notice that $h(1) = 6 = 3 \cdot 2 = f(1) \cdot g(1)$.
+
+The exact same holds for addition:
+
+$$
+f(x) + g(x) = -2x^2 + 6x + 1
+$$
+
+Evaluating at $x = 1$:
+
+$$
+-2(1)^2 + 6(1) + 1 = 5 = 3 + 2 = f(1) + g(1)
+$$
+
+If we can represent $operand$ values as polynomials (which we can as outlined) then through the arithmetic properties, we will be able to get the result of an operation imposed by an $operand$ (remember: `left operand   operator   right operand  =  output`). 
+
+#### Enforcing an Operation<a name="enforcing-an-operation"></a>
+
+Suppose a Prover claims to have computed a valid multiplication:
+
+$$
+\text{left operand} \times \text{right operand} = \text{output}
+$$
+
+How can a Verifier check that this operation was performed correctly?
+
+Let's first represent the operands and the output as an operation polynominal:
+
+$$
+\text{l(x)} \times \text{r(x)} = \text{o(x)}
+$$
+
+where for some chosen $\text{a}$:
+
+* $l(x)$: at $x = a$, evaluates to the **left operand** ($l(a)$)
+* $r(x)$: at $x = a$, evaluates to the **right operand** ($r(a)$)
+* $o(x)$: at $x = a$, evaluates to the claimed **output** ($o(a)$)
+
+If the operation is valid, the following equality must hold at $x = a$:
+
+$$
+l(a) \times r(a) = o(a)
+$$
+
+Moving the output to the left side gives:
+
+$$
+l(a) \times r(a) - o(a) = 0
+$$
+
+This leads us to define the **operation polynomial**:
+
+$$
+p(x) = l(x) \times r(x) - o(x)
+$$
+
+If the operation was computed honestly, then at $x = a$:
+
+$$
+p(a) = 0
+$$
+
+This means $a$ must be a **root** of $p(x)$!
+
+As we established in our earlier section on polynomial factorization, if a polynomial has a root at $a$, it must be divisible without remainder by the cofactor $(x - a)$.
+
+This cofactor is our **target polynomial**:
+
+$$
+t(x) = x - a
+$$
+
+Therefore, proving that an arithmetic operation was done correctly is mathematically equivalent to proving that:
+
+$$
+p(x) = t(x) \cdot h(x)
+$$
+
+for some quotient polynomial $h(x)$.
+
+##### A Concrete Example: $3 \times 2 = 6$
+
+Let us chose $a = 1$.
+
+We can define simple polynomials that evaluate to $3$, $2$, and $6$ at $x = 1$:
+
+$$
+l(x) = 3x \quad \implies \quad l(1) = 3
+$$
+
+$$
+r(x) = 2x \quad \implies \quad r(1) = 2
+$$
+
+$$
+o(x) = 6x \quad \implies \quad o(1) = 6
+$$
+
+Now, we construct the operation polynomial $p(x)$:
+
+$$
+\begin{aligned}
+p(x) &= l(x) \times r(x) - o(x) \\
+     &= (3x) \times (2x) - 6x \\
+     &= 6x^2 - 6x
+\end{aligned}
+$$
+
+Factoring $p(x)$:
+
+$$
+p(x) = 6x(x - 1)
+$$
+
+Notice that $(x - 1)$ is an exact factor! The quotient polynomial is:
+
+$$
+h(x) = \frac{p(x)}{t(x)} = \frac{6x(x - 1)}{x - 1} = 6x
+$$
+
+Because the remainder is $0$, the proof holds: the operation $3 \times 2 = 6$ was executed honestly.
+
+##### What if the Prover Cheats?
+
+Suppose a dishonest Prover claims that $3 \times 2 = 4$.
+
+They provide an output polynomial $o(x) = 4x$ (which evaluates to $4$ at $x = 1$).
+
+Now the operation polynomial becomes:
+
+$$
+p(x) = l(x) \cdot r(x) - o(x) = 6x^2 - 4x
+$$
+
+Does this have a root at $x = 1$?
+
+$$
+p(1) = 6(1)^2 - 4(1) = 2 \neq 0
+$$
+
+Since $p(1) \neq 0$, the factor $(x - 1)$ does **not** divide $p(x)$ evenly. If we perform polynomial division:
+
+$$
+\frac{6x^2 - 4x}{x - 1} = 6x + 2 + \frac{2}{x - 1}
+$$
+
+There is a non-zero remainder ($2$). The Prover cannot produce a valid quotient polynomial $h(x)$, and the Verifier immediately rejects the proof.
+
+### Proof of Operation<a name="proof-of-operation"></a>
+
+So far we checked the operation "in the clear": we looked at the polynomials and divided them. But in a real proof, the Verifier never sees $l(x)$, $r(x)$ or $o(x)$. So let's take the protocol from the [Succinct Non-Interactive Argument of Knowledge of Polynomial](#succinct-non-interactive-argument-of-knowledge-of-polynomial) section and adjust it to prove a single multiplication.
+
+#### Why not just use $p(x)$?
+
+The first idea would be to reuse the old protocol as it is: the Prover calculates $p(x) = l(x) \times r(x) - o(x)$ and proves that it is divisible by $t(x)$. That doesn't work, for two reasons:
+
+1. **The Prover can't multiply encrypted values.** To build $g^{p(s)}$, the Prover would need $g^{l(s) \cdot r(s)}$. But the Prover only has the encrypted powers $g^{s^i}$, and multiplying two encrypted values is exactly what we can't do. Pairings can multiply, but only once, and their result lives in $G_T$, so it can't be used in the proof (remember the remark at the end of the SNARK section).
+2. **The Prover could cheat on the structure.** If the Verifier only receives $p(x)$, they have no idea how it was built. The Prover could send $p(x) = l(x) + r(x)$, $p(x) = l(x) - r(x)$ or even $p(x) = l(x) \times r(x) + o(x)$. As long as $p(x)$ has the root $a$, the divisibility check passes. But then the proof is about a different statement than the one we care about.
+
+That's why the Prover has to send the evaluations of **all three** polynomials separately: $l(s)$, $r(s)$ and $o(s)$ (encrypted, of course). The Verifier then puts them together themselves.
+
+#### What the Verifier checks
+
+In the clear, the Verifier wants to check:
+
+$$
+l(s) \times r(s) - o(s) = t(s) \times h(s)
+$$
+
+The subtraction is inconvenient in encrypted space, so we move $o(s)$ to the right side:
+
+$$
+l(s) \times r(s) = t(s) \times h(s) + o(s)
+$$
+
+Now the left side is one multiplication, which a pairing can do. On the right side we need a multiplication and an addition. The multiplication is again a pairing, and the addition works because pairing results can be multiplied: multiplying them adds the exponents. So in encrypted space the check becomes:
+
+$$
+e\!\left(g^{l(s)},\; g^{r(s)}\right) \stackrel{?}{=} e\!\left(g^{t(s)},\; g^{h(s)}\right) \cdot e\!\left(g^{o(s)},\; g\right)
+$$
+
+Let's verify that both sides really are the same:
+
+$$
+\begin{aligned}
+e\!\left(g^{l(s)}, g^{r(s)}\right) &= e(g, g)^{l(s) \cdot r(s)} \\
+e\!\left(g^{t(s)}, g^{h(s)}\right) \cdot e\!\left(g^{o(s)}, g\right) &= e(g, g)^{t(s) \cdot h(s)} \cdot e(g, g)^{o(s)} = e(g, g)^{t(s) \cdot h(s) + o(s)}
+\end{aligned}
+$$
+
+Both exponents are equal exactly when $l(s) \times r(s) = t(s) \times h(s) + o(s)$.
+
+#### The updated protocol
+
+The **Setup** stays the same as before. The trusted setup samples $s$ and $\alpha$ and publishes the **Common Reference String (CRS)**: the encrypted powers of $s$ and their $\alpha$-shifted versions, split into a proving key and a verification key (see [Trusted Party Setup](#trusted-party-setup)). When we say "the CRS powers" below, we mean these published values $g^{s^i}$ and $g^{\alpha s^i}$:
+
+* **Proving key:** $\left( g^{s^i} \right)_{i \in \{0,\ldots,d\}}$, $\left( g^{\alpha s^i} \right)_{i \in \{0,\ldots,d\}}$
+* **Verification key:** $g^{\alpha}$, $g^{t(s)}$
+
+**Proving**
+
+1. Choose the coefficients of $l(x)$, $r(x)$ and $o(x)$, so that they evaluate to the left operand, the right operand and the output at $x = a$.
+2. Calculate the quotient polynomial $h(x) = \frac{l(x) \times r(x) - o(x)}{t(x)}$. This is done in the clear: the Prover knows all the polynomials.
+3. Evaluate the encrypted polynomials $g^{l(s)}$, $g^{r(s)}$, $g^{o(s)}$ and $g^{h(s)}$ using the proving key powers $\left(g^{s^i}\right)$.
+4. Evaluate the $\alpha$-shifted polynomials $g^{\alpha l(s)}$, $g^{\alpha r(s)}$ and $g^{\alpha o(s)}$ using the $\alpha$-shifted powers $\left(g^{\alpha s^i}\right)$.
+5. Publish the proof:
+
+$$
+\pi = \left( g^{l},\; g^{r},\; g^{o},\; g^{h},\; g^{l'},\; g^{r'},\; g^{o'} \right)
+$$
+
+where $g^{l}$ is short for $g^{l(s)}$, $g^{l'}$ for $g^{\alpha l(s)}$, and so on.
+
+**Verification**
+
+**Check 1 — Polynomial restrictions** (each polynomial was built from the CRS powers). This is the same check as before, just done three times:
+
+$$
+e\!\left(g^{l'},\; g\right) \stackrel{?}{=} e\!\left(g^{l},\; g^{\alpha}\right), \quad
+e\!\left(g^{r'},\; g\right) \stackrel{?}{=} e\!\left(g^{r},\; g^{\alpha}\right), \quad
+e\!\left(g^{o'},\; g\right) \stackrel{?}{=} e\!\left(g^{o},\; g^{\alpha}\right)
+$$
+
+**Check 2 — Valid operation** (the multiplication holds at the root $a$):
+
+$$
+e\!\left(g^{l},\; g^{r}\right) \stackrel{?}{=} e\!\left(g^{t(s)},\; g^{h}\right) \cdot e\!\left(g^{o},\; g\right)
+$$
+
+If all checks pass, the Verifier is convinced that the Prover knows $l(x)$, $r(x)$ and $o(x)$ such that $l(a) \times r(a) = o(a)$.
+
+#### Back to our example: $3 \times 2 = 6$
+
+Let's go through the numbers without encryption, so we can see what is being compared. Remember: $a = 1$, $t(x) = x - 1$, and
+
+$$
+l(x) = 3x, \quad r(x) = 2x, \quad o(x) = 6x, \quad h(x) = 6x
+$$
+
+Say the secret point is $s = 5$ (in reality nobody knows $s$, it's only hidden inside the CRS). Then:
+
+$$
+l(5) = 15, \quad r(5) = 10, \quad o(5) = 30, \quad t(5) = 4, \quad h(5) = 30
+$$
+
+Check 2 compares the exponents:
+
+$$
+l(s) \times r(s) = 15 \times 10 = 150 \qquad t(s) \times h(s) + o(s) = 4 \times 30 + 30 = 150
+$$
+
+Both sides are $150$, so the proof is accepted.
+
+Now the cheating Prover from before, who claims $3 \times 2 = 4$ with $o(x) = 4x$. To pass Check 2, they need $g^{h(s)}$ for
+
+$$
+h(x) = \frac{6x^2 - 4x}{x - 1} = 6x + 2 + \frac{2}{x - 1}
+$$
+
+The first part, $6x + 2$, is easy: it's a polynomial, so the Prover can evaluate $g^{6s + 2}$ with the CRS powers. But $\frac{2}{x - 1}$ is not a polynomial. To evaluate $g^{\frac{2}{s - 1}}$, the Prover would need to know $s$, and $s$ is exactly what the trusted setup hid. The CRS only contains $g^{s^0}, g^{s^1}, \ldots, g^{s^d}$, and no combination of those gives $g^{\frac{2}{s - 1}}$.
+
+What if the Prover just picks some random value for $g^{h}$? Then Check 2 fails, unless they guessed the one correct value by chance, which is practically impossible. And they can't fake $g^{l}$, $g^{r}$ or $g^{o}$ instead, because Check 1 makes sure that all three were built from the CRS powers.
+
+#### What we gave up
+
+If you compare this protocol with the one from the SNARK section, you'll notice something is missing: the random $\delta$. In this version, the proof is **not zero-knowledge** anymore. We left it out on purpose to keep the steps simple, and we will bring it back in a later section.
+
+### Multiple Operations<a name="multiple-operations"></a>
+
+We can prove a single operation now. But a real program consists of many operations, so how do we prove more than one?
+
+Let's extend our example. Instead of $3 \times 2$, we want to compute $3 \times 2 \times 4$. As a sequence of elemental operations, that's two operations:
+
+$$
+\begin{aligned}
+3 \times 2 &= 6 \\
+6 \times 4 &= 24
+\end{aligned}
+$$
+
+The output of the first operation ($6$) is the left operand of the second one.
+
+#### One $x$ per operation
+
+So far, we used $x = 1$ to represent our operation: $l(1)$, $r(1)$ and $o(1)$ were the left operand, the right operand and the output. But nothing stops a polynomial from having other meaningful values at other points. So let's use $x = 1$ for the first operation and $x = 2$ for the second:
+
+| $x$ | Operation | $l(x)$ | $r(x)$ | $o(x)$ |
+|---|---|---|---|---|
+| $1$ | $3 \times 2 = 6$ | $3$ | $2$ | $6$ |
+| $2$ | $6 \times 4 = 24$ | $6$ | $4$ | $24$ |
+
+The two operations don't interfere with each other. Remember the arithmetic property from before: if we evaluate $l(x) \times r(x)$ at $x = 1$, we get the same result as multiplying $l(1) \times r(1)$. What the polynomials do at $x = 2$ doesn't matter for $x = 1$, and the other way around.
+
+So we need three polynomials that go through specific points:
+
+* $l(x)$ through $(1, 3)$ and $(2, 6)$
+* $r(x)$ through $(1, 2)$ and $(2, 4)$
+* $o(x)$ through $(1, 6)$ and $(2, 24)$
+
+#### Finding the polynomials: interpolation
+
+Finding a polynomial that goes through a given set of points is called **polynomial interpolation**. For $n$ points (with different $x$ values), there is exactly one polynomial of degree at most $n - 1$ that goes through all of them. Two points give a line, three points a parabola, and so on.
+
+There are several ways to do this:
+
+* Set of equations with unknowns
+* Newton polynomial
+* Neville's algorithm
+* Lagrange polynomials
+* Fast Fourier transform (FFT)
+
+The paper solves a set of equations: it writes $l(x) = ax^2 + bx + c$, plugs in the points and solves for $a$, $b$ and $c$. Here we use **Lagrange interpolation** instead, because it gives us a formula that works for any number of points.
+
+> **Note:** For a handful of points, any of these methods is fine. Real zk-SNARK implementations have millions of points, though. Lagrange interpolation needs about $n^2$ steps for $n$ points (solving a set of equations even about $n^3$), while FFT needs about $n \log n$. That's why real implementations use FFT. The catch is that FFT needs special evaluation points (so-called roots of unity) instead of $x = 1, 2, 3, \ldots$, but the idea stays the same: one point per operation.
+
+For each point $x_i$, we build a helper polynomial $L_i(x)$ that is $1$ at $x_i$ and $0$ at all other points:
+
+$$
+L_i(x) = \prod_{j \neq i} \frac{x - x_j}{x_i - x_j}
+$$
+
+Then we scale each helper by the value we want at that point and add them up:
+
+$$
+f(x) = \sum_i y_i \cdot L_i(x)
+$$
+
+For our two points $x_1 = 1$ and $x_2 = 2$, the helpers are:
+
+$$
+L_1(x) = \frac{x - 2}{1 - 2} = 2 - x, \qquad L_2(x) = \frac{x - 1}{2 - 1} = x - 1
+$$
+
+Check: $L_1(1) = 1$, $L_1(2) = 0$, $L_2(1) = 0$, $L_2(2) = 1$. Exactly what we want. Now we build our three polynomials:
+
+$$
+\begin{aligned}
+l(x) &= 3 \cdot (2 - x) + 6 \cdot (x - 1) = 3x \\
+r(x) &= 2 \cdot (2 - x) + 4 \cdot (x - 1) = 2x \\
+o(x) &= 6 \cdot (2 - x) + 24 \cdot (x - 1) = 18x - 12
+\end{aligned}
+$$
+
+Interesting: $l(x) = 3x$ and $r(x) = 2x$ are the same as in our single operation example. Only $o(x)$ changed. Let's double check $o(x)$: $o(1) = 18 - 12 = 6$ and $o(2) = 36 - 12 = 24$. 
+
+#### The target polynomial gets more roots
+
+The operation polynomial is built the same way as before:
+
+$$
+\begin{aligned}
+p(x) &= l(x) \times r(x) - o(x) \\
+     &= 3x \times 2x - (18x - 12) \\
+     &= 6x^2 - 18x + 12
+\end{aligned}
+$$
+
+If both operations are correct, $p(x)$ must be $0$ at **both** $x = 1$ and $x = 2$:
+
+$$
+p(1) = 6 - 18 + 12 = 0, \qquad p(2) = 24 - 36 + 12 = 0
+$$
+
+So both $1$ and $2$ are roots of $p(x)$, which means $p(x)$ must be divisible by $(x - 1)$ **and** $(x - 2)$. Our target polynomial therefore gets one cofactor per operation:
+
+$$
+t(x) = (x - 1)(x - 2) = x^2 - 3x + 2
+$$
+
+To find $h(x)$, the Prover divides $p(x)$ by $t(x)$. Here we can already see the result, because $p(x) = 6(x - 1)(x - 2)$. But in general the Prover won't have such a nice factored form, so let's do it the general way: **polynomial long division**. It works just like long division with numbers:
+
+1. Divide the highest term of what's left by the highest term of $t(x)$. That's the next term of $h(x)$.
+2. Multiply $t(x)$ by that term.
+3. Subtract the result. Whatever is left becomes the new "what's left".
+4. Repeat until what's left has a lower degree than $t(x)$. That's the remainder.
+
+For our $p(x) = 6x^2 - 18x + 12$ and $t(x) = x^2 - 3x + 2$:
+
+**Step 1:** The highest terms are $6x^2$ and $x^2$, so the first term of $h(x)$ is $\frac{6x^2}{x^2} = 6$.
+
+**Step 2:** Multiply $t(x)$ by $6$:
+
+$$
+6 \cdot (x^2 - 3x + 2) = 6x^2 - 18x + 12
+$$
+
+**Step 3:** Subtract it from $p(x)$:
+
+$$
+\begin{array}{rrrr}
+  & 6x^2 & -\ 18x & +\ 12 \\
+- & (6x^2 & -\ 18x & +\ 12) \\
+\hline
+  & 0 & 0 & 0
+\end{array}
+$$
+
+**Step 4:** Nothing is left, so we're done. The quotient is $h(x) = 6$ and the remainder is $0$.
+
+Since the remainder is $0$, both operations were computed correctly. We can double check by multiplying back:
+
+$$
+t(x) \cdot h(x) = (x^2 - 3x + 2) \cdot 6 = 6x^2 - 18x + 12 = p(x)
+$$
+
+In general, for $n$ operations at $x = 1, 2, \ldots, n$:
+
+$$
+t(x) = (x - 1)(x - 2) \cdots (x - n)
+$$
+
+#### What if one operation is wrong?
+
+Suppose the Prover computes the first operation correctly, but claims $6 \times 4 = 25$. Then $o(x)$ has to go through $(1, 6)$ and $(2, 25)$:
+
+$$
+o(x) = 6 \cdot (2 - x) + 25 \cdot (x - 1) = 19x - 13
+$$
+
+and
+
+$$
+p(x) = 6x^2 - (19x - 13) = 6x^2 - 19x + 13
+$$
+
+At $x = 1$ everything is still fine, but at $x = 2$ it isn't:
+
+$$
+p(1) = 6 - 19 + 13 = 0, \qquad p(2) = 24 - 38 + 13 = -1 \neq 0
+$$
+
+So $(x - 2)$ is not a factor of $p(x)$, and $p(x)$ is not divisible by $t(x)$. Let's see what the long division says. The first step is the same as before: $\frac{6x^2}{x^2} = 6$, so we subtract $6 \cdot t(x) = 6x^2 - 18x + 12$:
+
+$$
+\begin{array}{rrrr}
+  & 6x^2 & -\ 19x & +\ 13 \\
+- & (6x^2 & -\ 18x & +\ 12) \\
+\hline
+  & 0 & -\ x & +\ 1
+\end{array}
+$$
+
+What's left is $-x + 1$. Its degree ($1$) is lower than the degree of $t(x)$ ($2$), so we have to stop. The quotient is $6$, but the remainder is $-x + 1$:
+
+$$
+\frac{6x^2 - 19x + 13}{x^2 - 3x + 2} = 6 + \frac{1 - x}{x^2 - 3x + 2}
+$$
+
+There is a remainder, so there is no valid $h(x)$. A single wrong operation is enough to break the divisibility, no matter how many other operations are correct.
+
+#### The protocol doesn't change
+
+The best part: the protocol from [Proof of Operation](#proof-of-operation) stays exactly the same. The only things that change are:
+
+* $t(x)$ now has one root per operation. The Verifier still only needs a single value from the setup, $g^{t(s)}$.
+* The polynomials get a higher degree. With $n$ operations, $l(x)$, $r(x)$ and $o(x)$ have degree at most $n - 1$, and $p(x)$ has degree at most $2n - 2$. So the setup has to publish enough powers $g^{s^i}$ to cover that.
+
+Let's run Check 2 with our numbers and $s = 5$ again:
+
+$$
+l(5) = 15, \quad r(5) = 10, \quad o(5) = 78, \quad t(5) = 12, \quad h(5) = 6
+$$
+
+$$
+l(s) \times r(s) = 15 \times 10 = 150 \qquad t(s) \times h(s) + o(s) = 12 \times 6 + 78 = 150
+$$
+
+Notice what did **not** change: the proof is still the same seven values $\left( g^{l}, g^{r}, g^{o}, g^{h}, g^{l'}, g^{r'}, g^{o'} \right)$, and the Verifier still does the same pairing checks. Whether we prove $2$ operations or $2$ million, the proof stays the same size and the verification takes the same time. That's the **succinct** in zk-SNARK.
+
+#### A problem we haven't solved yet
+
+Look at the table again. The output of the first operation, $o(1) = 6$, is supposed to be the left operand of the second one, $l(2) = 6$. But nothing in our protocol checks that! A Prover could use $o(1) = 6$ and then continue with $l(2) = 7$, and as long as each operation on its own is correct, the proof would still pass.
+
+Right now, the protocol proves that each operation is a correct multiplication, but not that the operations are connected the way the program says.
+
+The underlying problem: the same value (here the $6$) appears in more than one place, and nothing forces the Prover to use the same value everywhere. We'll solve this in two steps. The next section starts with the simpler case, where a value is used in the **same** position (e.g., always as the left operand) in several operations. The case from our table, where an output becomes an operand of another operation, needs one more trick, which comes later.
+
+### Variable Polynomials<a name="variable-polynomials"></a>
+
+With the multi-operation approach we can prove millions of operations at once. But there is a big problem with it. Let's look at a program that uses the same variable in two operations:
+
+$$
+\begin{aligned}
+a \times b &= r_1 \\
+a \times c &= r_2
+\end{aligned}
+$$
+
+The variable $a$ is the left operand of both operations, so the left operand polynomial has to be $a$ at both $x = 1$ and $x = 2$:
+
+$$
+l(1) = a, \qquad l(2) = a
+$$
+
+But who builds $l(x)$? The Prover. And the Prover is free to choose any coefficients. Nothing stops them from building an $l(x)$ with $l(1) = a$ and $l(2) = a'$, a completely different value. The proof would still pass, but it would prove the execution of a **different program**, one where the two operations use different inputs. That's not what the Verifier wants to know.
+
+So we need a way to make sure that **a variable has one single value in every operation it is used in**.
+
+> **Note:** A "variable" here is not like a variable in a normal programming language. It is assigned exactly once and never changes. Think of it as a named value, not a box you can write to.
+
+#### Single-Variable Operand Polynomial<a name="single-variable-operand-polynomial"></a>
+
+Let's start with the simplest case: only one variable, $a$, is used as the left operand in all operations.
+
+The Prover can choose different values for different operations because they control **every coefficient** of $l(x)$. So what if they couldn't?
+
+Let's look at two polynomials, each with the same value at $x = 1$ and $x = 2$. The first one is $1$ at both points, the second one is $2$ at both points:
+
+$$
+\begin{aligned}
+x^2 - 3x + 3 \quad &\implies \quad 1 \text{ at } x = 1, \quad 1 \text{ at } x = 2 \\
+2x^2 - 6x + 6 \quad &\implies \quad 2 \text{ at } x = 1, \quad 2 \text{ at } x = 2
+\end{aligned}
+$$
+
+Notice that the coefficients of the second polynomial are exactly twice the coefficients of the first one:
+
+$$
+2x^2 - 6x + 6 = 2 \times (x^2 - 3x + 3)
+$$
+
+That's the arithmetic property again: if we multiply a polynomial by a number, every evaluation is multiplied by that number. Multiply by $3$ and you get $3x^2 - 9x + 9$, which is $3$ at both points.
+
+So if the Prover can **only scale** a given polynomial, and not change individual coefficients, then every operation gets the same value. That's exactly what we want.
+
+How do we restrict the Prover to scaling? We already know the tool: the $\alpha$-shift from [Enforcing Polynomial Degree](#enforcing-polynomial-degree). Back then, we used it to make sure the Prover only uses the powers $g^{s^i}$ from the setup. Now we use it on a **whole polynomial** at once:
+
+**Setup**
+
+* Build the operand polynomial $l(x)$. It must be $1$ at every operation where the variable is used (we'll see why in a moment).
+* Sample random $s$ and $\alpha$.
+* Proving key: $\left( g^{l(s)},\; g^{\alpha l(s)} \right)$
+* Verification key: $g^{\alpha}$
+
+**Proving**
+
+* Take the value $v$ of the variable and raise both parts of the proving key to it:
+
+$$
+\left( g^{l(s)} \right)^{v} = g^{v \cdot l(s)}, \qquad \left( g^{\alpha l(s)} \right)^{v} = g^{v \cdot \alpha l(s)}
+$$
+
+* Proof: $\left( g^{v \cdot l(s)},\; g^{v \cdot \alpha l(s)} \right)$
+
+**Verification**
+
+* Parse the proof as $\left( g^{l},\; g^{l'} \right)$ and check:
+
+$$
+e\!\left(g^{l'},\; g\right) \stackrel{?}{=} e\!\left(g^{l},\; g^{\alpha}\right)
+$$
+
+Why does this work? The Prover has to send two values with the right $\alpha$ ratio between them. They don't know $\alpha$, so the only way to keep the ratio is to do **the same thing** to both values. And the only thing they can do with an encrypted value is raise it to a power, i.e., multiply the hidden value by a number. So if $l(x) = ax^2 + bx + c$, the Prover can only produce $v \cdot (ax^2 + bx + c)$:
+
+* They can't change individual coefficients, because they don't get the individual powers $g^{s^i}$ anymore, only the finished $g^{l(s)}$.
+* They can't multiply by another polynomial, because multiplying two encrypted values isn't possible.
+* They can't add something, e.g., $g^{l(s)} \cdot g^{x}$, because then they would also need $g^{\alpha x}$ for the shifted part, and that requires knowing $\alpha$.
+
+Now it's also clear why $l(x)$ must be $1$ at every operation: scaling by $v$ then turns every $1$ into $v$. With $v = a$, the left operand is $a$ in every operation, and the Prover has no way to make it anything else.
+
+Let's do it with numbers. Take $l(x) = x^2 - 3x + 3$, $a = 3$ and, as before, $s = 5$:
+
+$$
+l(5) = 25 - 15 + 3 = 13
+$$
+
+The proving key is $\left( g^{13},\; g^{13\alpha} \right)$. The Prover raises both to $a = 3$ and gets $\left( g^{39},\; g^{39\alpha} \right)$, which passes the check. The hidden polynomial is $3x^2 - 9x + 9$, which is $3$ at $x = 1$ and at $x = 2$, just as it should be.
+
+> **Remark:** There is one loophole left. The verification key contains $g^{\alpha}$, and the Prover can use it to **add** a constant $v'$ while keeping the $\alpha$ ratio:
+>
+> $$g^{v \cdot l(s)} \cdot g^{v'} = g^{v \cdot l(s) + v'}, \qquad g^{\alpha v \cdot l(s)} \cdot \left(g^{\alpha}\right)^{v'} = g^{\alpha (v \cdot l(s) + v')}$$
+>
+> That's a modification the Verifier didn't intend. The paper fixes this later, so let's keep it in mind.
+
+#### Multi-Variable Operand Polynomial<a name="multi-variable-operand-polynomial"></a>
+
+This works as long as all left operands are the same variable. But what if we add a third operation with a different variable $d$?
+
+$$
+\begin{aligned}
+a \times b &= r_1 \\
+a \times c &= r_2 \\
+d \times c &= r_3
+\end{aligned}
+$$
+
+Now the left operand is $a$ at $x = 1$ and $x = 2$, but $d$ at $x = 3$. With a single polynomial that the Prover can only scale, we can't set $a$ and $d$ independently: everything would be multiplied by the same number.
+
+The solution uses the other arithmetic property: **adding** polynomials adds their evaluations. So instead of one polynomial for the left operand, we use **one polynomial per variable**, scale each one separately, and add them up.
+
+For that to work, each variable polynomial must be:
+
+* $1$ at the operations where the variable is used as the left operand,
+* $0$ at all other operations.
+
+The $0$ is important: $0$ times any value stays $0$, so when we add the polynomials together, a variable has no effect on the operations it isn't part of.
+
+For our example, we need:
+
+| $x$ | Operation | $l_a(x)$ | $l_d(x)$ |
+|---|---|---|---|
+| $1$ | $a \times b$ | $1$ | $0$ |
+| $2$ | $a \times c$ | $1$ | $0$ |
+| $3$ | $d \times c$ | $0$ | $1$ |
+
+With Lagrange interpolation over the three points we get:
+
+$$
+l_a(x) = \frac{-x^2 + 3x}{2}, \qquad l_d(x) = \frac{x^2 - 3x + 2}{2}
+$$
+
+Quick check: $l_a(1) = \frac{-1 + 3}{2} = 1$, $l_a(2) = \frac{-4 + 6}{2} = 1$, $l_a(3) = \frac{-9 + 9}{2} = 0$. And $l_d$ is $0$, $0$ and $\frac{9 - 9 + 2}{2} = 1$.
+
+Now let's say $a = 3$ and $d = 2$. We scale each variable polynomial by its value and add them:
+
+$$
+3 \cdot l_a(x) + 2 \cdot l_d(x) = \frac{-3x^2 + 9x}{2} + \frac{2x^2 - 6x + 4}{2} = \frac{-x^2 + 3x + 4}{2}
+$$
+
+At $x = 1$ this gives $\frac{-1 + 3 + 4}{2} = 3$, at $x = 2$ it gives $\frac{-4 + 6 + 4}{2} = 3$, and at $x = 3$ it gives $\frac{-9 + 9 + 4}{2} = 2$. So $a = 3$ in the first two operations and $d = 2$ in the third one.
+
+From now on we write the combined operand polynomial with an upper-case letter, and its evaluation at $s$ without the $(s)$:
+
+$$
+L(x) = a \cdot l_a(x) + d \cdot l_d(x), \qquad L = L(s)
+$$
+
+The protocol for the left operand becomes:
+
+**Setup**
+
+* Build $l_a(x)$ and $l_d(x)$: $1$ at the operations where the variable is the left operand, $0$ everywhere else.
+* Sample random $s$ and $\alpha$.
+* Proving key: $\left( g^{l_a(s)},\; g^{l_d(s)},\; g^{\alpha l_a(s)},\; g^{\alpha l_d(s)} \right)$
+* Verification key: $g^{\alpha}$
+
+**Proving**
+
+* Assign the values by raising each variable polynomial to its value: $\left(g^{l_a(s)}\right)^{a}$ and $\left(g^{l_d(s)}\right)^{d}$.
+* Do the same with the shifted ones: $\left(g^{\alpha l_a(s)}\right)^{a}$ and $\left(g^{\alpha l_d(s)}\right)^{d}$.
+* Multiply the encrypted values, which adds the hidden ones:
+
+$$
+g^{L} = g^{a \cdot l_a(s)} \cdot g^{d \cdot l_d(s)} = g^{a \cdot l_a(s) + d \cdot l_d(s)}, \qquad g^{\alpha L} = g^{\alpha a \cdot l_a(s)} \cdot g^{\alpha d \cdot l_d(s)} = g^{\alpha \left(a \cdot l_a(s) + d \cdot l_d(s)\right)}
+$$
+
+* Proof: $\left( g^{L},\; g^{\alpha L} \right)$
+
+**Verification**
+
+* Parse the proof as $\left( g^{L},\; g^{L'} \right)$ and check:
+
+$$
+e\!\left(g^{L'},\; g\right) \stackrel{?}{=} e\!\left(g^{L},\; g^{\alpha}\right)
+$$
+
+A single check covers all variables at once. It passes because $\alpha \cdot a \cdot l_a(s) + \alpha \cdot d \cdot l_d(s) = \alpha \cdot (a \cdot l_a(s) + d \cdot l_d(s))$.
+
+What can the Prover still do? Not much:
+
+* They can't change the coefficients of $l_a(x)$ or $l_d(x)$. They only get the encrypted evaluations, not the individual powers of $s$ with their $\alpha$-shifts.
+* They can't add some other polynomial of their own, because that would break the $\alpha$ ratio.
+* They can't multiply a variable polynomial by another polynomial, because multiplying encrypted values isn't possible.
+
+And there are two freedoms left, which are harmless:
+
+* **Leaving out a variable polynomial** is the same as assigning the value $0$ to that variable.
+* **Adding the same variable polynomial several times** is the same as assigning a multiple of the value once: $g^{a \cdot l_a(s)} \cdot g^{a \cdot l_a(s)} \cdot g^{a \cdot l_a(s)} = g^{3a \cdot l_a(s)}$.
+
+The same construction is used for the right operand and the output. In our example, the right operands are $b$, $c$ and $c$, so we get the variable polynomials $r_b(x)$ and $r_c(x)$. The outputs are $r_1$, $r_2$ and $r_3$, so we get $o_{r_1}(x)$, $o_{r_2}(x)$ and $o_{r_3}(x)$. Combined, they give:
+
+$$
+R(x) = b \cdot r_b(x) + c \cdot r_c(x), \qquad O(x) = r_1 \cdot o_{r_1}(x) + r_2 \cdot o_{r_2}(x) + r_3 \cdot o_{r_3}(x)
+$$
+
+> **Note on notation:** In the earlier sections, lowercase $l(x)$, $r(x)$ and $o(x)$ were the whole operand and output polynomials, chosen freely by the Prover. From now on, lowercase with a subscript (like $l_a(x)$ or $r_b(x)$) is a **variable polynomial** from the setup, and uppercase $L(x)$, $R(x)$ and $O(x)$ is the **combined polynomial** the Prover builds by scaling and adding them. $L(x)$, $R(x)$ and $O(x)$ take over the role that $l(x)$, $r(x)$ and $o(x)$ had before.
+
+Notice one more thing: the variable polynomials $l_a(x)$ and $l_d(x)$ are built from the program itself. They encode which variable is used in which operation. So the setup now depends on the program we want to prove. That's exactly the [circuit-specific setup](#remaining-limitation-circuit-specific-setup) we mentioned earlier: a different program needs a different setup.
